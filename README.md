@@ -1,8 +1,13 @@
-# AWS S3 Static Website with CI/CD (GitHub Actions)
+# AWS Static Website: S3 + CI/CD, and a Private EC2 Web Server behind an ALB
 
-A static e-commerce website hosted on **Amazon S3** with **continuous deployment**: every push to `main` triggers a GitHub Actions workflow that authenticates to AWS and syncs the site to the S3 bucket. Built as part of a Cloud Computing course project at Bahçeşehir University.
+Cloud Computing course project (Bahçeşehir University) in two parts:
 
-## Architecture
+1. **S3 static website with continuous deployment.** Every push to `main` triggers a GitHub Actions workflow that authenticates to AWS and syncs the site to an S3 bucket.
+2. **The same site served from a private EC2 instance** inside a custom VPC (public/private subnets across two Availability Zones, NAT gateways), reachable only through an internet-facing Application Load Balancer.
+
+## Part 1: S3 static hosting with CI/CD
+
+### Architecture
 
 ```
 Developer ──git push──► GitHub (main)
@@ -20,7 +25,7 @@ Developer ──git push──► GitHub (main)
                      Users' browsers
 ```
 
-## How the pipeline works
+### How the pipeline works
 
 The workflow lives in [`.github/workflows/deploy-to-s3.yml`](.github/workflows/deploy-to-s3.yml):
 
@@ -29,9 +34,47 @@ The workflow lives in [`.github/workflows/deploy-to-s3.yml`](.github/workflows/d
 - **Deployment:** `aws s3 sync . s3://<bucket> --delete --exclude ".git/*" --exclude ".github/*"`. `--delete` removes files from the bucket that were deleted from the repo, so the bucket always mirrors `main`
 - **Hosting:** S3 static website hosting serves `index.html` over the bucket's website endpoint
 
+## Part 2: Private web server behind an Application Load Balancer
+
+```mermaid
+flowchart TB
+    U[Users] -->|HTTP :80| ALB
+    subgraph VPC["Custom VPC 10.0.0.0/16"]
+        IGW[Internet Gateway]
+        subgraph AZa["us-east-1a"]
+            PubA[Public subnet<br/>NAT Gateway]
+            PrivA[Private subnet<br/>EC2 web server<br/>Apache, no public IP]
+        end
+        subgraph AZb["us-east-1b"]
+            PubB[Public subnet<br/>NAT Gateway]
+            PrivB[Private subnet]
+        end
+        ALB[Application Load Balancer<br/>internet-facing, both public subnets]
+    end
+    IGW --- ALB
+    ALB -->|target group, health check on /| PrivA
+    PrivA -->|outbound only| PubA
+```
+
+**Network**
+- Custom VPC (`10.0.0.0/16`) with **4 subnets** (2 public, 2 private) across **2 Availability Zones**
+- Internet Gateway for the public subnets; **one NAT Gateway per AZ** so private subnets keep outbound internet access even if one AZ fails
+- Public route table: `0.0.0.0/0 → IGW`. Each private route table: `0.0.0.0/0 → NAT Gateway in its own AZ`
+
+**Compute and load balancing**
+- EC2 instance (Amazon Linux 2023, t3.micro) in a **private subnet with no public IP**
+- A **user data script** installs Apache (`httpd`) at boot and pulls the website content into `/var/www/html`
+- Internet-facing **ALB** on HTTP :80 in both public subnets, forwarding to a target group with **HTTP health checks** on `/`
+
+**Security: security group chaining**
+| Security group | Inbound rule | Effect |
+|---|---|---|
+| `alb-sg` | HTTP 80 from `0.0.0.0/0` | Only the load balancer is public |
+| `ec2-sg` | HTTP 80 **only from `alb-sg`** | The web server cannot be reached directly from the internet |
+
 ## Tech stack
 
-Amazon S3 · AWS CLI · IAM · GitHub Actions · HTML5 · CSS3 · JavaScript · Bootstrap
+Amazon S3 · VPC · EC2 · Application Load Balancer · NAT Gateway · Security Groups · IAM · AWS CLI · GitHub Actions · Apache · HTML5 · CSS3 · JavaScript · Bootstrap
 
 ## Repository structure
 
@@ -42,7 +85,7 @@ Amazon S3 · AWS CLI · IAM · GitHub Actions · HTML5 · CSS3 · JavaScript · 
 └── images/                              # product and banner images
 ```
 
-## Reproduce it
+## Reproduce Part 1
 
 1. Create an S3 bucket and enable **static website hosting** (index document: `index.html`); allow public read access to objects with a bucket policy
 2. Create an IAM user (or role) limited to `s3:ListBucket`, `s3:PutObject` and `s3:DeleteObject` on that bucket
@@ -63,7 +106,7 @@ What I would improve in a production setup:
 
 ## Status
 
-The site was hosted in a course lab account, so the original S3 endpoint may no longer be online. The workflow and code are kept here as a reference implementation.
+Both parts ran in a course lab account, so the original endpoints may no longer be online. The workflow and code are kept here as a reference implementation.
 
 ## Author
 
